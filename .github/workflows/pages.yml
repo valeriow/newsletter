@@ -26,11 +26,28 @@ jobs:
       - name: Coletar metadados dos áudios e preparar publicação estática no GitHub Pages
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # O GitHub Pages aceita sites de até 1 GB. Só os episódios publicados nos
+          # últimos DIAS_NO_PAGES dias são copiados para o site; os mais antigos
+          # apontam direto para o MP3 da GitHub Release.
+          DIAS_NO_PAGES: "30"
         run: |
           mkdir -p _data assets/audio
           gh api --paginate "repos/${GITHUB_REPOSITORY}/releases" > releases.json
           python3 - <<'EOF'
           import json, re, urllib.request, os
+          from datetime import datetime, timedelta, timezone
+
+          dias = int(os.environ.get("DIAS_NO_PAGES", "30"))
+          corte = datetime.now(timezone.utc) - timedelta(days=dias)
+          base_url = "https://valeriow.github.io/newsletter"
+          no_pages, na_release, bytes_baixados = 0, 0, 0
+
+          def recente(r):
+              p = r.get("published_at") or r.get("created_at") or ""
+              try:
+                  return datetime.fromisoformat(p.replace("Z", "+00:00")) >= corte
+              except ValueError:
+                  return False
 
           rels = json.load(open("releases.json"))
           if isinstance(rels, dict): rels = [rels]
@@ -50,24 +67,34 @@ jobs:
                       except Exception as e:
                           print("meta indisponível:", ep, e)
 
-                  dest_mp3 = f"assets/audio/{ep}.mp3"
-                  print(f"Baixando {ep}.mp3 para servir via GitHub Pages...")
-                  try:
-                      req = urllib.request.Request(a["browser_download_url"], headers={"User-Agent": "Mozilla/5.0"})
-                      with urllib.request.urlopen(req) as resp, open(dest_mp3, "wb") as out:
-                          out.write(resp.read())
-                  except Exception as e:
-                      print(f"Erro ao baixar {ep}.mp3:", e)
+                  url = a["browser_download_url"]
+                  if recente(r):
+                      dest_mp3 = f"assets/audio/{ep}.mp3"
+                      print(f"Baixando {ep}.mp3 para servir via GitHub Pages...")
+                      try:
+                          req = urllib.request.Request(a["browser_download_url"], headers={"User-Agent": "Mozilla/5.0"})
+                          with urllib.request.urlopen(req) as resp, open(dest_mp3, "wb") as out:
+                              out.write(resp.read())
+                          bytes_baixados += os.path.getsize(dest_mp3)
+                          url = f"{base_url}/assets/audio/{ep}.mp3"
+                          no_pages += 1
+                      except Exception as e:
+                          print(f"Erro ao baixar {ep}.mp3; usando a URL da release:", e)
+                          if os.path.exists(dest_mp3): os.remove(dest_mp3)
+                          na_release += 1
+                  else:
+                      na_release += 1
 
-                  base_url = "https://valeriow.github.io/newsletter"
                   audio[ep] = {
-                      "url": f"{base_url}/assets/audio/{ep}.mp3",
+                      "url": url,
                       "bytes": a.get("size", meta.get("bytes", 0)),
                       "duracao_seg": meta.get("duracao_seg", 0),
                       "publicado": r.get("published_at", ""),
                   }
           json.dump(audio, open("_data/audio.json", "w"), ensure_ascii=False, indent=1)
           print(json.dumps(audio, indent=1, ensure_ascii=False))
+          print(f"Resumo: {no_pages} episódio(s) no Pages ({bytes_baixados/1e6:.1f} MB), "
+                f"{na_release} apontando para a release (janela de {dias} dias).")
           EOF
 
       - uses: actions/configure-pages@v5
@@ -76,6 +103,16 @@ jobs:
         with:
           source: ./
           destination: ./_site
+
+      - name: Verificar tamanho do site (limite do GitHub Pages é 1 GB)
+        run: |
+          limite=$((900 * 1000 * 1000))
+          tamanho=$(du -sb _site | cut -f1)
+          echo "Tamanho de _site: $((tamanho / 1000000)) MB (trava em $((limite / 1000000)) MB)"
+          if [ "$tamanho" -gt "$limite" ]; then
+            echo "::error::_site tem $((tamanho / 1000000)) MB e se aproxima do limite de 1 GB do GitHub Pages. Reduza DIAS_NO_PAGES em pages.yml."
+            exit 1
+          fi
 
       - uses: actions/upload-pages-artifact@v3
 
