@@ -13,9 +13,13 @@ permissions:
   pages: write
   id-token: write
 
+# Um deploy por vez. Execuções novas esperam na fila (só a mais recente fica)
+# em vez de cancelar a que está publicando: o Pages identifica o deploy pelo SHA
+# do commit, e cancelar no meio deixa o deploy seguinte do mesmo SHA como
+# "Deployment cancelled".
 concurrency:
   group: pages
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build:
